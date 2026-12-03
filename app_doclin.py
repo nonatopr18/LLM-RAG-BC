@@ -1,18 +1,4 @@
-# -*- coding: utf-8 -*-
 
-"""
-FRONTEND STREAMLIT PARA RAG LOCAL COM BANCO DOCLING
-
-Fluxo:
-1. O usuário envia uma pergunta.
-2. A pergunta é transformada em embedding.
-3. O Chroma consulta os chunks estruturados pelo Docling.
-4. Os trechos são enviados ao modelo local do Ollama.
-5. O modelo responde somente com base nos documentos.
-
-Não utiliza a API da OpenAI.
-Não precisa de OPENAI_API_KEY.
-"""
 
 from pathlib import Path
 import re
@@ -21,9 +7,6 @@ import streamlit as st
 
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_ollama import ChatOllama
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
 
 
 # ==========================================================
@@ -33,7 +16,7 @@ from langchain_core.output_parsers import StrOutputParser
 DIRETORIO_PROJETO = Path(__file__).resolve().parent
 
 # Banco produzido pelo arquivo criar_db_doclin.py.
-CAMINHO_DB = DIRETORIO_PROJETO / "db_docling"
+PASTAS_BANCO = ("db_doclin", "db_docling")
 
 NOME_COLECAO = "documentos_pdf"
 
@@ -41,11 +24,6 @@ MODELO_EMBEDDING = (
     "sentence-transformers/"
     "paraphrase-multilingual-MiniLM-L12-v2"
 )
-
-# O Qwen 7B entende melhor português e documentos do que modelos 3B.
-MODELO_OLLAMA = "qwen2.5:7b"
-
-ENDERECO_OLLAMA = "http://localhost:11434"
 
 QUANTIDADE_PADRAO_DOCUMENTOS = 14
 
@@ -134,25 +112,18 @@ def carregar_banco_vetorial():
     Carrega o modelo de embeddings e abre o banco Chroma.
     """
 
-    caminho = CAMINHO_DB
-
-    if not caminho.exists():
+    caminho = next(
+        (
+            DIRETORIO_PROJETO / pasta
+            for pasta in PASTAS_BANCO
+            if (DIRETORIO_PROJETO / pasta / "chroma.sqlite3").is_file()
+        ),
+        None,
+    )
+    if caminho is None:
         raise FileNotFoundError(
-            f"A pasta '{CAMINHO_DB}' não foi encontrada. "
-            "Execute primeiro o arquivo criar_db_doclin.py."
-        )
-
-    if not caminho.is_dir():
-        raise NotADirectoryError(
-            f"'{CAMINHO_DB}' existe, mas não é uma pasta."
-        )
-
-    arquivo_chroma = caminho / "chroma.sqlite3"
-
-    if not arquivo_chroma.exists():
-        raise FileNotFoundError(
-            f"O arquivo '{arquivo_chroma}' não foi encontrado. "
-            "A criação do banco Docling pode não ter sido concluída."
+            "Coloque a pasta db_doclin ou db_docling com chroma.sqlite3 "
+            "ao lado de app_doclin.py."
         )
 
     funcao_embedding = HuggingFaceEmbeddings(
@@ -166,7 +137,7 @@ def carregar_banco_vetorial():
     )
 
     banco = Chroma(
-        persist_directory=str(CAMINHO_DB),
+        persist_directory=str(caminho),
         embedding_function=funcao_embedding,
         collection_name=NOME_COLECAO
     )
@@ -179,81 +150,7 @@ def carregar_banco_vetorial():
             "Crie novamente o banco com os documentos PDF."
         )
 
-    return banco, quantidade_registros
-
-
-# ==========================================================
-# CARREGAR O OLLAMA
-# ==========================================================
-
-@st.cache_resource(
-    show_spinner="Conectando ao modelo local..."
-)
-def carregar_modelo():
-    """
-    Cria a conexão com o modelo local executado pelo Ollama.
-    """
-
-    modelo = ChatOllama(
-        model=MODELO_OLLAMA,
-        base_url=ENDERECO_OLLAMA,
-        temperature=0,
-        # Mantém a resposta curta, mas evita cortar o raciocínio cedo demais.
-        num_predict=250,
-        num_ctx=8192
-    )
-
-    return modelo
-
-
-# ==========================================================
-# PROMPT
-# ==========================================================
-
-PROMPT_TEMPLATE = """
-Você é um assistente de consulta de documentos. Sua tarefa é localizar
-no contexto a informação que melhor responde à pergunta, mesmo quando
-a pergunta for curta, informal ou estiver incompleta.
-
-Responda usando exclusivamente as informações presentes no
-contexto recuperado do banco de documentos.
-
-REGRAS OBRIGATÓRIAS:
-
-1. Leia todo o contexto antes de responder.
-2. Interprete expressões equivalentes. Por exemplo, "taxa de juros",
-   "juros básicos" e "taxa Selic" podem se referir ao mesmo assunto.
-3. Se a pergunta pedir a taxa de juros, procure no contexto o percentual
-   da Selic e informe também se ele é ao ano.
-4. Se a pergunta pedir uma data, procure datas e referências de calendário.
-5. Interprete corretamente tabelas em Markdown, relacionando cabeçalhos,
-   linhas, colunas, períodos e valores antes de responder.
-6. Considere os títulos e subtítulos preservados pelo Docling como parte do
-   contexto de cada trecho.
-7. Não utilize conhecimentos externos nem invente informações.
-8. Responda em português do Brasil, de maneira resumida, clara e direta.
-9. A resposta deve ter no máximo {limite_palavras} palavras.
-10. Comece diretamente pela resposta, sem explicar o processo de busca.
-11. Sempre entregue uma resposta útil. Se o valor ou a data exata não estiverem
-   explícitos, explique objetivamente o que o documento permite concluir e
-   qual informação exata não foi informada.
-12. Nunca responda somente "não sei" ou somente que não encontrou a resposta.
-13. Não mencione que você é um modelo de linguagem.
-
-PERGUNTA DO USUÁRIO:
-
-{pergunta}
-
-CONTEXTO RECUPERADO DOS DOCUMENTOS:
-
-{base_conhecimento}
-
-RESPOSTA:
-"""
-
-prompt_rag = ChatPromptTemplate.from_template(
-    PROMPT_TEMPLATE
-)
+    return banco, quantidade_registros, caminho.name
 
 
 # ==========================================================
@@ -293,37 +190,6 @@ def obter_pagina(documento):
         return pagina
 
 
-def montar_contexto(documentos):
-    """
-    Junta os documentos recuperados para enviar ao modelo.
-    """
-
-    partes = []
-
-    for numero, documento in enumerate(
-        documentos,
-        start=1
-    ):
-        fonte = obter_nome_fonte(documento)
-        pagina = obter_pagina(documento)
-
-        identificacao = [
-            f"DOCUMENTO {numero}",
-            f"Fonte: {fonte}"
-        ]
-
-        if pagina is not None:
-            identificacao.append(f"Página: {pagina}")
-
-        cabecalho = "\n".join(identificacao)
-
-        partes.append(
-            f"{cabecalho}\n\n{documento.page_content}"
-        )
-
-    return "\n\n============================\n\n".join(partes)
-
-
 def pesquisar_documentos(
     pergunta,
     banco,
@@ -346,7 +212,7 @@ def pesquisar_documentos(
 def ampliar_pergunta_para_busca(pergunta):
     """
     Acrescenta termos equivalentes para melhorar perguntas muito curtas.
-    A ampliação é usada somente na busca; o modelo recebe a pergunta original.
+    A ampliação acrescenta sinônimos somente à consulta vetorial.
     """
 
     texto = pergunta.lower()
@@ -378,8 +244,7 @@ def ampliar_pergunta_para_busca(pergunta):
 
 def gerar_resposta_extrativa(pergunta, documentos):
     """
-    Fallback seguro: seleciona diretamente a frase mais relacionada do PDF
-    quando o modelo local insiste em responder apenas "não sei".
+    Seleciona diretamente a frase mais relacionada do PDF.
     """
 
     stopwords = {
@@ -425,13 +290,14 @@ def gerar_resposta_extrativa(pergunta, documentos):
                 if re.search(r"\b\d{1,2}\s+e\s+\d{1,2}\s+de\s+[a-zç]+", frase_minuscula):
                     pontuacao += 5
 
-            candidatos.append((pontuacao, frase))
+            candidatos.append((pontuacao, frase, documento))
 
     if not candidatos:
-        return "Os documentos não possuem texto suficiente para responder."
+        return None, None
 
-    candidatos.sort(key=lambda item: item[0], reverse=True)
-    melhor_frase = candidatos[0][1]
+    pontuacao, melhor_frase, fonte = max(candidatos, key=lambda item: item[0])
+    if pontuacao == 0:
+        return None, None
     palavras = melhor_frase.split()
 
     if len(palavras) > LIMITE_PALAVRAS_RESPOSTA:
@@ -439,108 +305,41 @@ def gerar_resposta_extrativa(pergunta, documentos):
             palavras[:LIMITE_PALAVRAS_RESPOSTA]
         ).rstrip(",;:") + "..."
 
-    return melhor_frase
+    return melhor_frase, fonte
 
 
-def gerar_resposta(
-    pergunta,
-    banco,
-    modelo,
-    quantidade_documentos
-):
-    """
-    Executa todo o processo da RAG.
-    """
-
+def gerar_resposta(pergunta, banco, quantidade_documentos):
     documentos = pesquisar_documentos(
         pergunta=pergunta,
         banco=banco,
-        quantidade_documentos=quantidade_documentos
+        quantidade_documentos=quantidade_documentos,
     )
+    trecho, fonte = gerar_resposta_extrativa(pergunta, documentos)
 
-    if not documentos:
-        return (
-            "Não sei a resposta com base nos documentos disponíveis.",
-            []
-        )
+    if trecho is None:
+        trecho = "Não encontrei uma frase diretamente relacionada à pergunta."
 
-    base_conhecimento = montar_contexto(documentos)
-
-    cadeia = (
-        prompt_rag
-        | modelo
-        | StrOutputParser()
-    )
-
-    resposta = cadeia.invoke(
-        {
-            "pergunta": pergunta,
-            "base_conhecimento": base_conhecimento,
-            "limite_palavras": LIMITE_PALAVRAS_RESPOSTA
-        }
-    )
-
-    resposta = resposta.strip()
-
-    resposta_normalizada = resposta.lower().strip()
-
-    if (
-        not resposta
-        or resposta_normalizada.startswith("não sei")
-        or resposta_normalizada.startswith("nao sei")
-        or "não encontrei" in resposta_normalizada
-        or "não foi possível encontrar" in resposta_normalizada
-        or "não há informação" in resposta_normalizada
-        or "não há informações" in resposta_normalizada
-        or "não consta" in resposta_normalizada
-        or "contexto não fornece" in resposta_normalizada
-    ):
-        resposta = gerar_resposta_extrativa(
-            pergunta=pergunta,
-            documentos=documentos
-        )
-
-    return resposta, documentos
+    return trecho, fonte, documentos
 
 
-def mensagem_erro_ollama(erro):
-    """
-    Converte erros técnicos do Ollama em orientações.
-    """
+def mostrar_resposta(conteudo, fonte, documentos):
+    st.write(conteudo)
 
-    texto_erro = str(erro).lower()
+    if fonte is not None:
+        pagina = obter_pagina(fonte)
+        referencia = obter_nome_fonte(fonte)
+        if pagina is not None:
+            referencia += f" · página {pagina}"
+        st.caption(referencia)
 
-    erros_conexao = [
-        "connection refused",
-        "failed to establish",
-        "connection error",
-        "connecterror",
-        "max retries exceeded",
-        "winerror 10061"
-    ]
-
-    if any(item in texto_erro for item in erros_conexao):
-        return (
-            "Não foi possível conectar ao Ollama. "
-            "Confirme se o Ollama está instalado e aberto. "
-            "Depois execute no PowerShell: "
-            f"`ollama run {MODELO_OLLAMA}`"
-        )
-
-    if (
-        "model" in texto_erro
-        and (
-            "not found" in texto_erro
-            or "pull" in texto_erro
-        )
-    ):
-        return (
-            f"O modelo `{MODELO_OLLAMA}` não está instalado. "
-            "Execute no PowerShell: "
-            f"`ollama pull {MODELO_OLLAMA}`"
-        )
-
-    return f"Não foi possível gerar a resposta: {erro}"
+    if documentos:
+        with st.expander("Ver trechos recuperados"):
+            for documento in documentos:
+                st.write(obter_nome_fonte(documento))
+                pagina = obter_pagina(documento)
+                if pagina is not None:
+                    st.caption(f"Página {pagina}")
+                st.markdown(documento.page_content)
 
 
 # ==========================================================
@@ -578,23 +377,14 @@ with st.sidebar:
         max_value=14,
         value=QUANTIDADE_PADRAO_DOCUMENTOS,
         step=1,
-        help=(
-            "Os trechos são usados internamente para criar uma única "
-            "resposta e não serão exibidos na tela."
-        )
+        help="Os trechos consultados aparecem junto à resposta."
     )
 
     st.divider()
 
-    st.subheader("🤖 Modelo local")
-
-    st.write(f"**Modelo:** `{MODELO_OLLAMA}`")
-    st.write("**Banco:** `db_docling` (processado com Docling)")
-    st.write(
-        f"**Resposta:** até {LIMITE_PALAVRAS_RESPOSTA} palavras"
-    )
-    st.write("**Servidor:** Ollama")
-    st.write("**Cobrança por pergunta:** nenhuma")
+    st.subheader("Consulta documental")
+    st.write("**Resposta:** trecho extraído do documento")
+    st.write("**Embeddings:** Hugging Face em CPU")
 
     st.divider()
 
@@ -611,15 +401,14 @@ with st.sidebar:
 # ==========================================================
 
 try:
-    banco, total_registros = carregar_banco_vetorial()
-    modelo = carregar_modelo()
+    banco, total_registros, pasta_banco = carregar_banco_vetorial()
 
     st.markdown(
         f"""
         <div class="status-ok">
             ✅ Sistema carregado.
             O banco possui <strong>{total_registros}</strong>
-            trechos e o modelo será executado localmente.
+            trechos na pasta <strong>{pasta_banco}</strong>.
         </div>
         """,
         unsafe_allow_html=True
@@ -632,9 +421,9 @@ except Exception as erro:
         """
         Verifique:
 
-        1. Se a pasta `db_docling` está junto deste arquivo;
+        1. Se a pasta `db_doclin` ou `db_docling` está junto deste arquivo;
         2. Se a coleção se chama `documentos_pdf`;
-        3. Se existe `db_docling/chroma.sqlite3`;
+        3. Se existe `chroma.sqlite3` dentro da pasta do banco;
         4. Se as bibliotecas foram instaladas.
         """
     )
@@ -655,7 +444,9 @@ for mensagem in st.session_state.mensagens:
     conteudo = mensagem["conteudo"]
 
     with st.chat_message(papel):
-        st.markdown(conteudo)
+        mostrar_resposta(
+            conteudo, mensagem.get("fonte"), mensagem.get("documentos", [])
+        )
 
 
 # ==========================================================
@@ -690,29 +481,29 @@ if pergunta:
         # Criar resposta
         with st.chat_message("assistant"):
             with st.spinner(
-                "Pesquisando nos documentos e gerando a resposta..."
+                "Pesquisando nos documentos..."
             ):
                 try:
-                    resposta, documentos = gerar_resposta(
+                    resposta, fonte, documentos = gerar_resposta(
                         pergunta=pergunta,
                         banco=banco,
-                        modelo=modelo,
                         quantidade_documentos=quantidade_documentos
                     )
 
-                    st.markdown(resposta)
+                    mostrar_resposta(resposta, fonte, documentos)
 
                     # Salvar resposta no histórico
                     st.session_state.mensagens.append(
                         {
                             "papel": "assistant",
                             "conteudo": resposta,
+                            "fonte": fonte,
                             "documentos": documentos
                         }
                     )
 
                 except Exception as erro:
-                    mensagem = mensagem_erro_ollama(erro)
+                    mensagem = f"Não foi possível consultar o banco: {erro}"
 
                     st.error(mensagem)
 
