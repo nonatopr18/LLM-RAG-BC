@@ -348,7 +348,7 @@ def mostrar_resposta(conteudo, fonte, documentos):
 
 st.markdown(
     '<div class="titulo-principal">'
-    'Assistente Virtual IID - Anuário Estatístico IBGE_2022'
+    'Assistente Virtual IID - Análise Conjuntural do Brasil'
     '</div>',
     unsafe_allow_html=True
 )
